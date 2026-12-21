@@ -3,6 +3,13 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/catalog-mirror.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.1.0'
+        - 'docker/build-push-action@v7.4.0'
+        - 'docker/login-action@v4.6.0'
+        - 'docker/setup-buildx-action@v4.4.1'
+        - 'docker/setup-qemu-action@v4.4.0'
     '.github/workflows/catalog-server.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'

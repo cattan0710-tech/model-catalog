@@ -1,0 +1,112 @@
+name: catalog-mirror
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-mirror-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Validate catalog and test mirror updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            catalog-server/package-lock.json
+      - run: npm ci
+      - run: npm run validate:schema
+      - run: npm ci --prefix catalog-server
+      - run: npm --prefix catalog-server test
+      - run: node --test deploy/aliyun/mirror.test.js
+      - run: bash deploy/aliyun/test-update.sh
+
+  publish:
+    name: Publish catalog-mirror to Aliyun ACR
+    if: github.repository == 'modelsphere/model-catalog' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ACR_REGISTRY: ${{ secrets.ACR_REGISTRY || 'crpi-m351n5ri6g6oankf.cn-beijing.personal.cr.aliyuncs.com' }}
+      ACR_REPOSITORY: ct-modelsphere/catalog-mirror
+      REVISION_TAG: production-sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check ACR credentials
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          if [ -z "$ACR_USERNAME" ] || [ -z "$ACR_PASSWORD" ]; then
+            echo "::error::Configure ACR_USERNAME and ACR_PASSWORD in repository Actions secrets."
+            exit 1
+          fi
+
+      - name: Package the validated revision and its history
+        run: |
+          mkdir -p dist/aliyun
+          bash deploy/aliyun/build-bundle.sh dist/aliyun/catalog.bundle "$GITHUB_SHA"
+
+      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.6.0
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Ensure candidate is still the master head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
+            echo "::error::A newer master commit exists. Refusing to publish this candidate."
+            exit 1
+          fi
+
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: deploy/aliyun/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: CATALOG_REVISION=${{ github.sha }}
+          # Match the website's ACR Personal Edition manifest format.
+          provenance: false
+          sbom: false
+          outputs: type=image,push=true,oci-mediatypes=false
+          tags: |
+            ${{ env.ACR_REGISTRY }}/${{ env.ACR_REPOSITORY }}:${{ env.REVISION_TAG }}
+            ${{ env.ACR_REGISTRY }}/${{ env.ACR_REPOSITORY }}:production
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Verify both architectures and both published tags
+        shell: bash
+        run: |
+          for tag in "$REVISION_TAG" production; do
+            docker buildx imagetools inspect "$ACR_REGISTRY/$ACR_REPOSITORY:$tag" --format '{{json .Image}}' |
+              jq -e --arg sha "$GITHUB_SHA" 'all(.["linux/amd64", "linux/arm64"]; .config.Labels["org.opencontainers.image.revision"] == $sha)'
+          done
