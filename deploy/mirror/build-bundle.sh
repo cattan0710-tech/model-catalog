@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# From a full checkout: bash deploy/aliyun/build-bundle.sh OUT [EXPECTED_SHA]
+# From a full checkout: bash deploy/mirror/build-bundle.sh OUT [EXPECTED_SHA]
 set -euo pipefail
 
 out=${1:?supply the destination catalog.bundle}

@@ -1,4 +1,4 @@
-# Build from the repository root after running deploy/aliyun/build-bundle.sh.
+# Build from the repository root after running deploy/mirror/build-bundle.sh.
 # Only this China mirror embeds data. Keep the general catalog-server image independent.
 FROM node:24-slim AS web
 WORKDIR /src
@@ -25,7 +25,7 @@ WORKDIR /app
 # Import only the approved ref in an empty repo, never copy the checkout's .git.
 # Neither the transport bundle nor the builder's credentials go into the final stage.
 FROM runtime AS history
-ARG CATALOG_BUNDLE=dist/aliyun/catalog.bundle
+ARG CATALOG_BUNDLE=dist/mirror/catalog.bundle
 COPY ${CATALOG_BUNDLE} /tmp/catalog.bundle
 ARG CATALOG_REVISION
 RUN git init --quiet --bare --initial-branch=master catalog.git \
@@ -41,13 +41,13 @@ COPY --from=dependencies /app/node_modules/ catalog-server/node_modules/
 COPY catalog-server/package.json catalog-server/
 COPY catalog-server/src/ catalog-server/src/
 COPY --from=web /src/dist/web/ web/
-COPY deploy/aliyun/mirror.js deploy/aliyun/
+COPY deploy/mirror/mirror.js deploy/mirror/
 USER node
 ENV NODE_ENV=production
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
   CMD ["node", "-e", "fetch('http://127.0.0.1:8000/healthz').then(r=>r.json()).then(x=>process.exit(x.commit===process.env.CATALOG_REVISION && !x.problem ? 0:1))"]
-CMD ["node", "deploy/aliyun/mirror.js"]
+CMD ["node", "deploy/mirror/mirror.js"]
 
 # Keep changing history and metadata last, so data-only builds can reuse app layers.
 COPY --from=history --chown=node:node /app/catalog.git/ catalog.git/

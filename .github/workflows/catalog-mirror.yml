@@ -34,18 +34,17 @@ jobs:
       - run: npm run validate:schema
       - run: npm ci --prefix catalog-server
       - run: npm --prefix catalog-server test
-      - run: node --test deploy/aliyun/mirror.test.js
-      - run: bash deploy/aliyun/test-update.sh
+      - run: node --test deploy/mirror/mirror.test.js
+      - run: bash deploy/mirror/test-update.sh
 
   publish:
-    name: Publish catalog-mirror to Aliyun ACR
+    name: Publish catalog-mirror to Docker Hub
     if: github.repository == 'modelsphere/model-catalog' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      ACR_REGISTRY: ${{ secrets.ACR_REGISTRY || 'crpi-m351n5ri6g6oankf.cn-beijing.personal.cr.aliyuncs.com' }}
-      ACR_REPOSITORY: ct-modelsphere/catalog-mirror
+      IMAGE_REPOSITORY: docker.io/4pdosc/catalog-mirror
       REVISION_TAG: production-sha-${{ github.sha }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -54,28 +53,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check ACR credentials
+      - name: Check Docker Hub credentials
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [ -z "$ACR_USERNAME" ] || [ -z "$ACR_PASSWORD" ]; then
-            echo "::error::Configure ACR_USERNAME and ACR_PASSWORD in repository Actions secrets."
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Configure DOCKERHUB_USERNAME and DOCKERHUB_TOKEN as Actions secrets available to this repository."
             exit 1
           fi
 
       - name: Package the validated revision and its history
         run: |
-          mkdir -p dist/aliyun
-          bash deploy/aliyun/build-bundle.sh dist/aliyun/catalog.bundle "$GITHUB_SHA"
+          mkdir -p dist/mirror
+          bash deploy/mirror/build-bundle.sh dist/mirror/catalog.bundle "$GITHUB_SHA"
 
       - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
       - uses: docker/login-action@v4.6.0
         with:
-          registry: ${{ env.ACR_REGISTRY }}
-          username: ${{ secrets.ACR_USERNAME }}
-          password: ${{ secrets.ACR_PASSWORD }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Ensure candidate is still the master head
         env:
@@ -89,16 +87,16 @@ jobs:
       - uses: docker/build-push-action@v7.4.0
         with:
           context: .
-          file: deploy/aliyun/Dockerfile
+          file: deploy/mirror/Dockerfile
           platforms: linux/amd64,linux/arm64
           build-args: CATALOG_REVISION=${{ github.sha }}
-          # Match the website's ACR Personal Edition manifest format.
+          # Keep the two-platform Docker manifest for downstream replication.
           provenance: false
           sbom: false
           outputs: type=image,push=true,oci-mediatypes=false
           tags: |
-            ${{ env.ACR_REGISTRY }}/${{ env.ACR_REPOSITORY }}:${{ env.REVISION_TAG }}
-            ${{ env.ACR_REGISTRY }}/${{ env.ACR_REPOSITORY }}:production
+            ${{ env.IMAGE_REPOSITORY }}:${{ env.REVISION_TAG }}
+            ${{ env.IMAGE_REPOSITORY }}:production
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -107,6 +105,6 @@ jobs:
         shell: bash
         run: |
           for tag in "$REVISION_TAG" production; do
-            docker buildx imagetools inspect "$ACR_REGISTRY/$ACR_REPOSITORY:$tag" --format '{{json .Image}}' |
+            docker buildx imagetools inspect "$IMAGE_REPOSITORY:$tag" --format '{{json .Image}}' |
               jq -e --arg sha "$GITHUB_SHA" 'all(.["linux/amd64", "linux/arm64"]; .config.Labels["org.opencontainers.image.revision"] == $sha)'
           done

@@ -9,9 +9,9 @@ export CATALOG_CONTAINER
 CATALOG_CONTAINER="catalog-ci-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 export CATALOG_PORT
 CATALOG_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-mkdir -p dist/aliyun
-old_bundle=dist/aliyun/$CATALOG_CONTAINER-old.bundle
-new_bundle=dist/aliyun/$CATALOG_CONTAINER-new.bundle
+mkdir -p dist/mirror
+old_bundle=dist/mirror/$CATALOG_CONTAINER-old.bundle
+new_bundle=dist/mirror/$CATALOG_CONTAINER-new.bundle
 owner="tech.modelsphere.catalog-mirror=$CATALOG_STATE_DIR"
 cleanup() {
   local cid

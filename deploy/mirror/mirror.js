@@ -1,5 +1,5 @@
 "use strict";
-// The ACR image contains one immutable public catalog. Keep the standalone
+// The mirror image contains one immutable public catalog. Keep the standalone
 // catalog-server's API, image and repository settings independent of this mirror.
 const http = require("node:http");
 const { Repo, text } = require("../../catalog-server/src/git");

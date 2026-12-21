@@ -1,14 +1,20 @@
-# 在阿里云 ACR 发布只读模型目录
+# 发布和部署只读模型目录
 
-`catalog-mirror` 把网页、只读服务和发布提交可达的 Git 历史打进一个镜像。官网从 `https://modelsphere.tech/model-catalog/` 加载目录、历史 YAML 和报告。仓库浏览及提交详情链接仍指向 GitHub。服务器只需从 ACR 拉取镜像，运行时无需访问 GitHub、配置 VPN、安装 Git 或挂载数据卷。
+`catalog-mirror` 把网页、只读服务和发布提交可达的 Git 历史打进一个镜像。官网从 `https://modelsphere.tech/model-catalog/` 加载目录、历史 YAML 和报告。仓库浏览及提交详情链接仍指向 GitHub。服务器只需从选定的镜像仓库拉取镜像，运行时无需访问 GitHub、配置 VPN、安装 Git 或挂载数据卷。
 
 只用于公开目录。历史中可能包含当前分支已删除的文件。发布前应确保整个可达历史都可公开。若要写入配方或使用私有仓库，请参阅[通用 catalog-server](../../catalog-server/README.md)。
 
 ## 1. 配置发布
 
-1. 在官网同一阿里云 ACR 实例准备 `ct-modelsphere/catalog-mirror` 仓库，给构建账号授予推送和读取权限，给服务器账号授予拉取权限。
-2. 在 **modelsphere/model-catalog** 配置 GitHub Actions Secrets `ACR_USERNAME`、`ACR_PASSWORD`。也可用允许此仓库访问的组织级密钥。可选的 `ACR_REGISTRY` 只填主机名，默认使用下方命令中的北京实例。官网仓库的独立密钥不会自动共享。
-3. [catalog-mirror 工作流](../../.github/workflows/catalog-mirror.yml) 在 PR 中只跑校验和本地容器演练。合入上游 `master` 或在该分支手动运行时，测试通过后发布 Linux amd64 和 arm64 镜像。同一版本带 `production-sha-<40 位提交 SHA>` 和 `production` 两个标签。首次安装前确认发布和两种架构校验成功。
+1. [catalog-mirror 工作流](../../.github/workflows/catalog-mirror.yml) 使用 ModelSphere 组织的 Actions Secrets `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN` 登录 Docker Hub。确认上游 `modelsphere/model-catalog` 可使用这两项密钥且账号有权推送 `4pdosc/catalog-mirror`。部署服务器无需构建用的推送凭据。
+2. PR 和 fork 只执行测试。合入上游 `master` 或在该分支手动运行时，测试通过后发布 Linux amd64 和 arm64 镜像，标签为 `production-sha-<40 位提交 SHA>` 和 `production`。
+3. 国内分发沿用组织的镜像同步。工作流只推送和校验 Docker Hub。同步可能有延迟，安装前请在实际拉取源确认目标架构和版本，不能仅依据 Actions 的成功状态。
+
+| 用途 | 镜像地址 |
+| --- | --- |
+| Docker Hub 发布源 | `docker.io/4pdosc/catalog-mirror:production` |
+| 腾讯云，服务器默认 | `modelsphere.tencentcloudcr.com/4pdosc/catalog-mirror:production` |
+| 公司 Harbor | `harbor.4pd.io/hardcore-tech/catalog-mirror:production` |
 
 原有 GitHub Pages、GHCR 镜像和 Helm Chart 继续按各自流程发布。此镜像单独使用 [Dockerfile](Dockerfile) 和只读入口。构建中间文件 `catalog.bundle` 仅传递一个分支，最终镜像中只保留导入后的裸仓库。历史放在最后一层，更新数据时可以复用未变化的服务层。
 
@@ -17,12 +23,18 @@
 使用与官网入口 Nginx 在同一台机器上的 Linux 主机，需本机 Docker Engine、Bash、Python 3.9+、已启用的 cron（支持 `/etc/cron.d`）和 curl。把 `install.sh`、`update.py` 放在同一目录，在该目录执行以下命令。
 
 ```sh
-REGISTRY=crpi-m351n5ri6g6oankf.cn-beijing.personal.cr.aliyuncs.com
-sudo docker login "$REGISTRY"
-sudo env ACR_REGISTRY="$REGISTRY" bash install.sh
+IMAGE_PREFIX=modelsphere.tencentcloudcr.com/4pdosc
+# 仅在拉取需要认证时，使用拥有读取权限的账号登录对应仓库
+# sudo docker login "${IMAGE_PREFIX%%/*}"
+sudo docker pull "$IMAGE_PREFIX/catalog-mirror:production"
+sudo docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_PREFIX/catalog-mirror:production"
+# 确认输出与待部署的 master 提交相符后再安装
+sudo env IMAGE_PREFIX="$IMAGE_PREFIX" bash install.sh
 curl -fsS http://127.0.0.1:18081/healthz
 curl -fsS http://127.0.0.1:18081/model-catalog/index-v2.json
 ```
+
+切换到 Harbor 时把 `IMAGE_PREFIX` 设为 `harbor.4pd.io/hardcore-tech`，直连 Docker Hub 时设为 `docker.io/4pdosc`。将前缀传给安装器会同时更新首次部署和定时任务。迁移已有安装时，用新脚本重新执行安装命令，确认 `/etc/cron.d/modelsphere-catalog` 记录了所选前缀。单次手动更新可设置 `MIRROR_IMAGE` 指定完整镜像名，优先于前缀。
 
 `/healthz` 的 `commit` 应与镜像的 Git SHA 一致，且无 `problem`。索引的 `commit` 指向最近一次变更目录数据的提交，可能早于镜像版本。历史配方使用各自修订的提交号，报告使用索引的提交号。
 
@@ -43,12 +55,12 @@ bash infra/deploy/check-catalog.sh
 
 ## 4. 手动回滚
 
-先暂停上述 cron 条目，避免下轮自动更新覆盖回滚结果。将 `SHA` 换为已发布且保留在 ACR 的完整提交号。服务与目录历史将一起回退。
+先暂停上述 cron 条目，避免下轮自动更新覆盖回滚结果。将 `SHA` 换为已同步到所选拉取源的完整提交号。服务与目录历史将一起回退。
 
 ```sh
-REGISTRY=crpi-m351n5ri6g6oankf.cn-beijing.personal.cr.aliyuncs.com
+IMAGE_PREFIX=modelsphere.tencentcloudcr.com/4pdosc
 SHA='<40 位提交 SHA>'
-sudo env MIRROR_IMAGE="$REGISTRY/ct-modelsphere/catalog-mirror:production-sha-$SHA" \
+sudo env MIRROR_IMAGE="$IMAGE_PREFIX/catalog-mirror:production-sha-$SHA" \
   /usr/local/sbin/modelsphere-catalog-update --allow-rollback
 curl -fsS http://127.0.0.1:18081/healthz
 ```
@@ -62,9 +74,9 @@ curl -fsS http://127.0.0.1:18081/healthz
 ```sh
 npm ci
 npm ci --prefix catalog-server
-node --test deploy/aliyun/mirror.test.js
-bash deploy/aliyun/test-update.sh
+node --test deploy/mirror/mirror.test.js
+bash deploy/mirror/test-update.sh
 sha=$(git rev-parse HEAD)
-bash deploy/aliyun/build-bundle.sh dist/aliyun/catalog.bundle "$sha"
-docker build -f deploy/aliyun/Dockerfile --build-arg "CATALOG_REVISION=$sha" -t catalog-mirror:local .
+bash deploy/mirror/build-bundle.sh dist/mirror/catalog.bundle "$sha"
+docker build -f deploy/mirror/Dockerfile --build-arg "CATALOG_REVISION=$sha" -t catalog-mirror:local .
 ```

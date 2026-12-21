@@ -9,8 +9,8 @@
 !catalog-server/package.json
 !catalog-server/package-lock.json
 !catalog-server/src/
-!deploy/aliyun/mirror.js
-!dist/aliyun/*.bundle
+!deploy/mirror/mirror.js
+!dist/mirror/*.bundle
 **/node_modules
 **/.DS_Store
 web/**/*.test.ts

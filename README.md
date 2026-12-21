@@ -24,7 +24,7 @@ Filters live in the URL, so a view can be shared, e.g.
  It is the deployment backend of [ModelSphere](https://github.com/modelsphere/modelsphere), with [Console](https://github.com/modelsphere/console) as its web portal;
  see ModelSphere to get started.
 
-For the read-only mirror on modelsphere.tech, see [Aliyun ACR publication, installation and rollback](deploy/aliyun/README.md).
+For the read-only mirror on modelsphere.tech, see [Docker Hub publication, installation and rollback](deploy/mirror/README.md).
 
 ## Add a model or variant
 

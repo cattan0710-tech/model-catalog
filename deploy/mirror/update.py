@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy the public read-only mirror from a single ACR image. Run on the Docker host."""
+"""Deploy the public read-only mirror from a single image. Run on the Docker host."""
 import argparse
 import fcntl
 import hashlib
@@ -14,8 +14,7 @@ import time
 import urllib.request
 from urllib.parse import quote
 
-REGISTRY = os.getenv("ACR_REGISTRY", "crpi-m351n5ri6g6oankf.cn-beijing.personal.cr.aliyuncs.com")
-PREFIX = f"{REGISTRY}/ct-modelsphere"
+PREFIX = (os.getenv("IMAGE_PREFIX") or "modelsphere.tencentcloudcr.com/4pdosc").rstrip("/")
 STATE = Path(os.getenv("CATALOG_STATE_DIR", "/var/lib/modelsphere-catalog-mirror")).resolve()
 PORT = int(os.getenv("CATALOG_PORT", "18081"))
 NAME = os.getenv("CATALOG_CONTAINER", "modelsphere-catalog-mirror")
