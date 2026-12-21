@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 SITE = Path("site")
@@ -27,7 +28,11 @@ def digest(data):
 
 
 def write_json(path, obj):
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Replace the directory entry so hard-linked history files keep their original bytes.
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        tmp = Path(directory) / path.name
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def export():
