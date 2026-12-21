@@ -1,110 +1,127 @@
 name: catalog-mirror
 
 on:
-  push:
-    branches: [master]
   pull_request:
-  workflow_dispatch:
+    paths:
+      - .github/workflows/catalog-mirror.yml
+      - .github/workflows/pages.yml
+      - deploy/static/**
+      - hack/build-site.js
+      - hack/lib/history.js
+      - server/data.js
+  workflow_run:
+    workflows: [pages]
+    branches: [master]
+    types: [completed]
 
 permissions:
   contents: read
 
-concurrency:
-  group: catalog-mirror-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   test:
-    name: Validate catalog and test mirror updates
+    name: Test static catalog export
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Pages only uploads an artifact for published builds.
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            catalog-server/package-lock.json
       - run: npm ci
-      - run: npm run validate:schema
-      - run: npm ci --prefix catalog-server
-      - run: npm --prefix catalog-server test
-      - run: node --test deploy/mirror/mirror.test.js
-      - run: bash deploy/mirror/test-update.sh
+      - run: REWRITES=warn npm run build:site
+      - name: Export historical files and verify the data-only image
+        run: |
+          python3 deploy/static/export.py
+          mkdir -p dist/static
+          tar -C site -cf dist/static/catalog.tar .
+          docker build --build-arg REVISION="$GITHUB_SHA" -f deploy/static/Dockerfile -t catalog-data:test dist/static
+          cid=$(docker create catalog-data:test /unused)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/catalog" "$RUNNER_TEMP/catalog"
+          diff -qr site "$RUNNER_TEMP/catalog"
 
   publish:
-    name: Publish catalog-mirror to Docker Hub
-    if: github.repository == 'modelsphere/model-catalog' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    needs: test
+    name: Publish catalog data to Docker Hub
+    # Only trust a successful Pages publication from this repository's master.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'modelsphere/model-catalog' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/pages.yml' &&
+      github.event.workflow_run.head_branch == 'master' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_sha == github.sha
+    permissions:
+      actions: read
+      contents: read
+    concurrency: catalog-mirror-production
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
-      IMAGE_REPOSITORY: docker.io/4pdosc/catalog-mirror
-      REVISION_TAG: production-sha-${{ github.sha }}
+      IMAGE: docker.io/4pdosc/catalog-mirror
+      REVISION: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.REVISION }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Check Docker Hub credentials
+      - name: Reuse the site published by this exact Pages run
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
-            echo "::error::Configure DOCKERHUB_USERNAME and DOCKERHUB_TOKEN as Actions secrets available to this repository."
-            exit 1
-          fi
-
-      - name: Package the validated revision and its history
-        run: |
-          mkdir -p dist/mirror
-          bash deploy/mirror/build-bundle.sh dist/mirror/catalog.bundle "$GITHUB_SHA"
-
-      - uses: docker/setup-qemu-action@v4.4.0
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/pages"
+          mkdir -p site dist/static
+          tar -xf "$RUNNER_TEMP/pages/artifact.tar" -C site
+          python3 deploy/static/export.py
+          tar -C site -cf dist/static/catalog.tar .
       - uses: docker/setup-buildx-action@v4.4.1
-      - uses: docker/login-action@v4.6.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Ensure candidate is still the master head
+      - name: Skip superseded builds
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" != "$GITHUB_SHA" ]; then
-            echo "::error::A newer master commit exists. Refusing to publish this candidate."
-            exit 1
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          if [[ "$REVISION" == "$latest" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping $REVISION because master has advanced to $latest."
           fi
-
-      - uses: docker/build-push-action@v7.4.0
+      - uses: docker/login-action@v4.6.0
+        if: steps.gate.outputs.publish == 'true'
         with:
-          context: .
-          file: deploy/mirror/Dockerfile
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v7.4.0
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          context: dist/static
+          file: deploy/static/Dockerfile
           platforms: linux/amd64,linux/arm64
-          build-args: CATALOG_REVISION=${{ github.sha }}
-          # Keep the two-platform Docker manifest for downstream replication.
+          build-args: REVISION=${{ env.REVISION }}
+          outputs: type=image,push=true,oci-mediatypes=false
           provenance: false
           sbom: false
-          outputs: type=image,push=true,oci-mediatypes=false
           tags: |
-            ${{ env.IMAGE_REPOSITORY }}:${{ env.REVISION_TAG }}
-            ${{ env.IMAGE_REPOSITORY }}:production
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-
-      - name: Verify both architectures and both published tags
-        shell: bash
+            ${{ env.IMAGE }}:production-sha-${{ env.REVISION }}
+            ${{ env.IMAGE }}:production
+      - name: Check both tags and the published catalog manifest
+        if: steps.gate.outputs.publish == 'true'
         run: |
-          for tag in "$REVISION_TAG" production; do
-            docker buildx imagetools inspect "$IMAGE_REPOSITORY:$tag" --format '{{json .Image}}' |
-              jq -e --arg sha "$GITHUB_SHA" 'all(.["linux/amd64", "linux/arm64"]; .config.Labels["org.opencontainers.image.revision"] == $sha)'
+          for tag in production "production-sha-$REVISION"; do
+            docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Image}}' |
+              jq -e --arg sha "$REVISION" 'all(.["linux/amd64", "linux/arm64"]; .config.Labels["org.opencontainers.image.revision"] == $sha)'
           done
+          docker pull "$IMAGE:production"
+          cid=$(docker create "$IMAGE:production" /unused)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/catalog/manifest.json" "$RUNNER_TEMP/manifest.json"
+          cmp site/manifest.json "$RUNNER_TEMP/manifest.json"
