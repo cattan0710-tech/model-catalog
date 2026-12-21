@@ -1,0 +1,70 @@
+# Serving configs measured, and where marked tuned, by LLM AutoTune.
+apiVersion: catalog.swiss/v2
+kind: Variant
+model: muse-glimmer-1.5-30b
+id: vllm-tp4-ascend-910b4-1-baseline
+version: 1.0.0
+description: 'Baseline: TP4 on four ASCEND-910B4-1 GPUs, single node.'
+engine: vllm
+chart:
+  name: vllm
+  version: '>=0.9.12'
+image:
+  repository: quay.io/ascend/vllm-ascend
+  tag: nightly-releases-v0.35.0rc
+requires:
+  gpus: 4
+  topology: single-node
+  vendor: ascend
+  gpuProduct:
+    - Ascend-910B4
+values:
+  env:
+    - name: VLLM_ENGINE_READY_TIMEOUT_S
+      value: '360000'
+    - name: PYTORCH_NPU_ALLOC_CONF
+      value: expandable_segments:True
+  model:
+    mountPath: /models
+    hostPathType: Directory
+    contextLength: '1048576'
+  extraArgs:
+    - --tensor-parallel-size=4
+    - --dtype=bfloat16
+    - --max-num-batched-tokens=8192
+    - --max-num-seqs=8
+    - --gpu-memory-utilization=0.85
+    - --language-model-only
+    - --reasoning-parser=muse
+    - --tool-call-parser=muse
+    - --enable-auto-tool-choice
+  resources:
+    limits:
+      cpu: '32'
+      memory: 256Gi
+    requests:
+      cpu: '32'
+      memory: 256Gi
+  modelRoute:
+    nginx:
+      peers:
+        - use: backend
+          priority: 2
+          maxConcurrency: 9
+        - use: backend-svc
+          priority: 1
+  hangWatcher:
+    enabled: false
+  startupProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 10
+    failureThreshold: 360
+    initialDelaySeconds: 60
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 10
+    failureThreshold: 3

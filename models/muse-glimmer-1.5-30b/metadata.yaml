@@ -1,0 +1,16 @@
+apiVersion: catalog.swiss/v2
+name: muse-glimmer-1.5-30b
+displayName: muse-glimmer-1.5-30b
+description: muse-glimmer-1.5-30b on 4 ASCEND-910B4-1 GPUs.
+family: muse
+tags:
+  - chat
+  - reasoning
+  - tool-use
+origins:
+  - variant: vllm-tp4-ascend-910b4-1-baseline@1.0.0
+    tool: baseline-hub
+    by: link
+    url: http://119.28.136.39/hub/baseline-hub/396
+source:
+  hf: meta-models/Muse-Glimmer-1.5-30B
